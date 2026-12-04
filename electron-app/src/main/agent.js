@@ -16,13 +16,14 @@ const { printDocument } = require('./native-print');
 const { recordDiagnostic, getDiagnostics } = require('./diagnostics');
 
 const API_BASE = process.env.SCANITPRINTIT_API || 'https://www.scanitprintit.in/api';
-const POLL_MS  = 5000;
+const CHECK_INTERVAL_MS = 30_000;
 const VERSION  = require('../../package.json').version;
 
 let store    = null;
 let emit     = null;
 let pollTimer = null;
-let connectivityTimer = null;
+let queuedPoll = null;
+let checkingConnectivity = false;
 let isPolling = false;
 let isPrinting = false; // Block disconnect while printing
 let running = false;
@@ -206,14 +207,18 @@ function downloadFile(url, destPath, maxRedirects = 5) {
 
 // ─── Connectivity check ───────────────────────────────────────────────────────
 async function checkConnectivity() {
+  if (checkingConnectivity) return;
+  checkingConnectivity = true;
   try {
     const res = await apiFetch('/agent/ping').catch(() => null);
-    const online = !!res && res.status < 500;
+    const online = res?.status === 200 && res.json().ok === true;
     emit('agent:connectivity', { online, apiReachable: online });
     return online;
   } catch {
     emit('agent:connectivity', { online: false, apiReachable: false });
     return false;
+  } finally {
+    checkingConnectivity = false;
   }
 }
 
@@ -316,17 +321,17 @@ async function processJob(job) {
 
 // ─── Poll Loop ────────────────────────────────────────────────────────────────
 async function poll() {
-  if (isPolling || isPrinting || !running) return;
+  if (diagnosticsOnly) return checkConnectivity();
+  if (!running || !store?.get('token')) return;
+  if (isPrinting) return checkConnectivity();
+  if (isPolling) return;
   isPolling = true;
 
   try {
-    const token = store?.get('token');
-    if (!token) return;
-
     await syncPendingStatuses();
     // Recovery acknowledgements must continue even when the print engine is
     // unavailable. Only new customer work waits for the renderer self-test.
-    if (rendererReadiness.status !== 'ready') return;
+    if (rendererReadiness.status !== 'ready') return checkConnectivity();
     const res  = await apiFetch('/agent/jobs');
     const data = res.json();
 
@@ -335,6 +340,8 @@ async function poll() {
       return;
     }
 
+    const online = res.status === 200 && data.success === true;
+    emit('agent:connectivity', { online, apiReachable: online });
     if (!running || rendererReadiness.status !== 'ready' || !data.success || !data.jobs?.length) return;
 
     const job = data.jobs[0];
@@ -344,18 +351,28 @@ async function poll() {
     if (printedJobs.includes(job.id)) {
       const fallbackStatus = job.simulationEnabled ? 'SIMULATED_PRINTED' : 'PRINTED';
       await updateJobStatus(job.id, fallbackStatus);
+      scheduleQueueCheck();
       return;
     }
 
     emit('agent:newJob', job);
     activeJob = processJob(job);
     try { await activeJob; } finally { activeJob = null; }
+    scheduleQueueCheck();
 
   } catch (err) {
     emit('agent:connectivity', { online: false, apiReachable: false, error: err.message });
   } finally {
     isPolling = false;
   }
+}
+
+function scheduleQueueCheck() {
+  if (!running || queuedPoll) return;
+  queuedPoll = setTimeout(() => {
+    queuedPoll = null;
+    void poll();
+  }, 1000);
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -377,17 +394,15 @@ module.exports = {
       store.delete('activePrintAttempt');
     }
     running = !diagnosticsOnly;
-    if (running) pollTimer = setInterval(poll, POLL_MS);
-    // Also check connectivity every 15s separately
-    connectivityTimer = setInterval(checkConnectivity, 15000);
-    checkConnectivity();
+    pollTimer = setInterval(poll, CHECK_INTERVAL_MS);
+    if (diagnosticsOnly || store.get('token')) void checkConnectivity();
   },
 
   stop() {
     running = false;
     if (pollTimer) clearInterval(pollTimer);
-    if (connectivityTimer) clearInterval(connectivityTimer);
-    pollTimer = connectivityTimer = null;
+    if (queuedPoll) clearTimeout(queuedPoll);
+    pollTimer = queuedPoll = null;
   },
 
   isPrinting() {
@@ -415,6 +430,7 @@ module.exports = {
     if (!['checking', 'ready', 'failed'].includes(result.status)) throw new Error('Invalid renderer readiness state.');
     rendererReadiness = { status: result.status, error: result.status === 'failed' ? result.error || 'The print engine check failed.' : null };
     emit?.('agent:readiness', this.getRendererReadiness());
+    if (result.status === 'ready' && store?.get('token')) scheduleQueueCheck();
   },
 
   waitForIdle() {
@@ -432,6 +448,7 @@ module.exports = {
       if (data.success) {
         clearShopState();
         store?.set('token', data.token);
+        scheduleQueueCheck();
         return { success: true };
       }
       return { success: false, error: data.error };
@@ -466,6 +483,7 @@ module.exports = {
       store.set('shopId', data.shop.id);
       store.set('shopName', data.shop.name);
       store.set('shopSlug', data.shop.slug);
+      scheduleQueueCheck();
       return { success: true, trial: data.trial };
     } catch {
       return { success: false, error: 'Could not reach the trial service. Check your connection and try again.' };

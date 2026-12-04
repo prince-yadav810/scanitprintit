@@ -28,7 +28,9 @@ module.exports = {
       }
       const buffer = Buffer.from(await response.arrayBuffer());
       if (store.get('token') !== token) throw new Error('The device signed out.');
-      posterCache = { url: url.href, buffer };
+      if (!response.headers.get('cache-control')?.includes('no-store')) {
+        posterCache = { url: url.href, buffer };
+      }
       return { slug, buffer };
     }
 

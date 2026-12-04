@@ -151,10 +151,10 @@
     .trial-options { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
     .trial-inputs { display: grid; gap: 12px; text-align: left; margin: 16px 0; }
     .trial-inputs label { display: grid; gap: 5px; font-weight: 600; }
-    .trial-inputs input { min-height: 40px; }
-    .trial-inputs select { min-height: 40px; }
+    .trial-inputs input, .trial-inputs select { min-height: 40px; }
+    .trial-inputs input:focus, .trial-inputs select:focus { border-color: #d97757; }
     .trial-bank { display: grid; gap: 12px; }
-    .trial-inputs input:focus { border-color: #d97757; }
+    .trial-hint { margin: 0; }
     .btn-trial { color: #23150f; border-color: #d97757; background: #d97757; font-weight: 700; }
     .btn-trial:hover { color: #23150f; background: #e58c6f; }
     .trial-options button:disabled, .pair-card form button:disabled { opacity: .6; cursor: wait; }
@@ -194,11 +194,11 @@
       </div>
       <form id="trial-form" onsubmit="event.preventDefault(); doTrial()" hidden>
         <h1 class="pair-title">Start your 3-day trial</h1>
-        <p class="pair-sub">Get your shop QR, accept customer payments and print from this PC.</p>
+        <p class="pair-sub">Scan your shop QR, upload a file and print for free. No payment gateway or payment confirmation required.</p>
         <div class="trial-inputs">
           <label>Shop name<input type="text" id="trial-name" maxlength="100" minlength="2" autocomplete="organization" required></label>
           <label>Mobile number<input type="tel" id="trial-phone" maxlength="28" autocomplete="tel" placeholder="+91 or 10-digit mobile number" required></label>
-          <label>Payout method<select id="trial-payout-method" onchange="showTrialPayoutMethod()">
+          <label>Payout method<select id="trial-payout-method" onchange="showTrialPayoutMethod()" aria-describedby="trial-payout-hint">
             <option value="upi">UPI ID</option>
             <option value="bank">Bank account</option>
           </select></label>
@@ -208,7 +208,7 @@
             <label>Account number<input type="text" id="trial-account-number" inputmode="numeric" pattern="[0-9]{6,20}" maxlength="20" autocomplete="off" required disabled></label>
             <label>IFSC code<input type="text" id="trial-ifsc" pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}" maxlength="11" autocomplete="off" required disabled></label>
           </div>
-          <p class="pair-sub" style="margin:0">Enter the account where your shop should receive payouts.</p>
+          <p class="pair-sub trial-hint" id="trial-payout-hint">Use the UPI ID or bank account where your shop will receive payouts after moving to a paid plan.</p>
         </div>
         <button class="btn btn-trial btn-full" id="trial-btn">Start free trial</button>
         <button class="btn btn-full" type="button" onclick="showTrialForm(false)" style="margin-top:8px;">I have a pairing code</button>
@@ -594,6 +594,7 @@ function showTrialForm(active) {
   document.getElementById('trial-options').hidden = active || document.getElementById('trial-options').dataset.support === 'true';
   document.getElementById('trial-form').hidden = !active;
   document.getElementById('pair-error').hidden = true;
+  if (active) showTrialPayoutMethod();
   document.getElementById(active ? 'trial-name' : 'pair-input').focus();
 }
 
@@ -627,6 +628,7 @@ async function doPair() {
 }
 
 async function doTrial(resume = false) {
+  const form = document.getElementById('trial-form');
   const method = document.getElementById('trial-payout-method').value;
   const info = resume ? { resume } : {
     shopName: document.getElementById('trial-name').value,
@@ -642,7 +644,7 @@ async function doTrial(resume = false) {
   await submitAccess(button, resume ? 'Reconnecting…' : 'Starting trial…', async () => {
     const result = await window.api.startTrial(info);
     if (result.success && !resume) {
-      document.getElementById('trial-form').reset();
+      form.reset();
       showTrialPayoutMethod();
     }
     return result;
@@ -717,8 +719,8 @@ function paintTrialCountdown() {
     day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata',
   });
   document.getElementById('trial-end').textContent = minutes
-    ? `Ends ${end} IST`
-    : 'New QR orders are paused. You can finish paid orders.';
+    ? `Ends ${end} IST · No payment required for test prints.`
+    : 'New QR orders are paused. You can finish existing print jobs.';
 }
 
 function showTrialStatus(trial, receivedAt) {
@@ -831,6 +833,12 @@ async function loadDashboard() {
     document.getElementById('today-table-wrap').innerHTML = `<div class="empty-state">⚠️ ${err.message}</div>`;
   }
 }
+
+function refreshVisibleDashboard() {
+  if (dashboardRefreshTimer && document.visibilityState === 'visible') void loadDashboard();
+}
+
+document.addEventListener('visibilitychange', refreshVisibleDashboard);
 
 function renderOrderTable(wrapperId, orders) {
   const wrap = document.getElementById(wrapperId);
@@ -1246,12 +1254,11 @@ window.api.onNewJob((job) => {
   // Play sound if enabled
   const soundEnabled = document.getElementById('toggle-sound')?.checked;
   if (soundEnabled) playNotificationBeep();
-  loadDashboard();
 });
 
 window.api.onJobStatusChange(({ orderNumber, status }) => {
   addAlert(`🔄 Job #${orderNumber} → ${status}`);
-  loadDashboard();
+  refreshVisibleDashboard();
 });
 
 // Updater events
@@ -1332,9 +1339,8 @@ async function init() {
   await loadMonthlyStats();
 
   if (!(await window.api.getAuthState()).paired) return;
-  // Refresh dashboard every 10s
   clearInterval(dashboardRefreshTimer);
-  dashboardRefreshTimer = setInterval(loadDashboard, 10000);
+  dashboardRefreshTimer = setInterval(refreshVisibleDashboard, 60_000);
   clearInterval(trialTimer);
   trialTimer = setInterval(paintTrialCountdown, 30000);
   await refreshDiagnostics();

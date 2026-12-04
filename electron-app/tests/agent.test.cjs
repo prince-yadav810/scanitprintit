@@ -18,6 +18,7 @@ function setup(options = {}) {
   let downloadRequest;
   let downloadStream;
   const requestedUrls = [];
+  const apiRequests = [];
   if (options.refreshDownload) Object.assign(job.files[0], { id: 'file-1', refreshDownload: true });
   const client = {
     request(config, callback) {
@@ -27,6 +28,7 @@ function setup(options = {}) {
       req.setTimeout = () => {};
       req.destroy = () => {};
       req.end = () => queueMicrotask(() => {
+        apiRequests.push(config.path);
         let result = { status: 200, data: { success: true } };
         if (config.path === '/api/agent/trial' && options.trialRequest) result = options.trialRequest(body);
         if (config.path === '/api/agent/jobs') {
@@ -84,8 +86,21 @@ function setup(options = {}) {
     './renderer-self-test': { fixturePdf: () => Buffer.from('%PDF-1.4 test page') },
   }, { ...timers, setInterval: (callback, delay) => { intervals.set(delay, callback); return delay; }, clearInterval: delay => intervals.delete(delay) });
   agent.start(store, (event, detail) => events.push({ event, detail }), { rendererReady: options.rendererReady !== false });
-  return { agent, data, events, statuses, timers, job, requestedUrls, get downloadStream() { return downloadStream; }, poll: () => intervals.get(5000)(), get prints() { return prints; }, get state() { return state; }, get intervals() { return intervals; }, get downloadRequest() { return downloadRequest; } };
+  return { agent, data, events, statuses, timers, job, requestedUrls, apiRequests, get downloadStream() { return downloadStream; }, poll: () => intervals.get(30_000)(), get prints() { return prints; }, get state() { return state; }, get intervals() { return intervals; }, get downloadRequest() { return downloadRequest; } };
 }
+
+test('an idle paired agent uses the job request for its connectivity check', async () => {
+  const s = setup({ saved: { token: 'paired-token', printedJobs: ['order-1'] } });
+  await settle();
+  assert.deepEqual([...s.intervals.keys()], [30_000]);
+  assert.deepEqual(s.apiRequests, ['/api/agent/ping']);
+  await s.poll();
+  await s.poll();
+  assert.equal(s.apiRequests.filter(url => url === '/api/agent/ping').length, 1);
+  assert.equal(s.apiRequests.filter(url => url === '/api/agent/jobs').length, 2);
+  assert.equal(s.events.filter(event => event.event === 'agent:connectivity').at(-1).detail.online, true);
+  s.agent.stop();
+});
 
 test('server rejects a duplicate claim: no download, no print, no status overwrite', async () => {
   const s = setup({ claimRejected: true });

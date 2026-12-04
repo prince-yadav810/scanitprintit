@@ -19,6 +19,11 @@ let trialStarted = false;
 let approved = false;
 let trial = { endsAt: new Date(Date.now() + 259_200_000).toISOString(), convertedAt: null };
 const view = () => ({ ...trial, serverTime: Date.now() });
+const exampleOrders = [
+  { orderNumber: '00112235', customerName: 'Walk-in order', pageCount: 3, totalAmount: 15, status: 'PAID_QUEUED' },
+  { orderNumber: '00112234', customerName: 'Project notes', pageCount: 8, totalAmount: 40, status: 'PRINTED' },
+  { orderNumber: '00112233', customerName: 'Document copies', pageCount: 1, totalAmount: 5, status: 'AWAITING_APPROVAL' },
+].map((order, index) => ({ ...order, createdAt: new Date(Date.now() - index * 180_000).toISOString() }));
 
 ipcMain.handle('updater:getVersion', () => require(path.join(archive, 'package.json')).version);
 ipcMain.handle('auth:getState', () => ({ paired, canResumeTrial: trialStarted, diagnosticsOnly: false, storePackage }));
@@ -35,9 +40,14 @@ ipcMain.handle('auth:unpair', () => {
 ipcMain.handle('settings:get', () => ({ darkTheme: true }));
 ipcMain.handle('settings:printerHealth', () => ({ state: 'unknown', label: 'Printer status unavailable' }));
 ipcMain.handle('engine:status', () => ({ status: 'ready' }));
-ipcMain.handle('dashboard:get', () => ({ shop, trial: view(), today: {}, queue: approved ? [] : [
+ipcMain.handle('dashboard:get', () => ({
+  shop,
+  trial: view(),
+  today: { totalOrders: 3, totalPages: 8, totalRevenue: 60, orders: exampleOrders },
+  queue: approved ? [] : [
   { id: 'sample-order', orderNumber: '00112233', status: 'AWAITING_APPROVAL', pageCount: 1, files: [{ originalName: 'sample.pdf' }] },
-] }));
+  ],
+}));
 ipcMain.handle('queue:approve', (_, id) => {
   assert.equal(id, 'sample-order');
   approved = true;
@@ -62,6 +72,9 @@ app.whenReady().then(async () => {
   await until(window, "document.getElementById('pair-screen').style.display === 'flex'");
   assert.equal(await window.webContents.executeJavaScript(`
     document.querySelector('#trial-options button').click();
+    document.getElementById('trial-form').checkValidity();
+  `), false);
+  assert.equal(await window.webContents.executeJavaScript(`
     document.getElementById('trial-name').value = 'Trial Copy Centre';
     document.getElementById('trial-phone').value = '9000000012';
     document.getElementById('trial-form').checkValidity();
@@ -75,6 +88,7 @@ app.whenReady().then(async () => {
     document.getElementById('trial-payout-method').dispatchEvent(new Event('change'));
     document.getElementById('trial-form').checkValidity();
   `), false);
+  assert.match(await window.webContents.executeJavaScript("document.getElementById('trial-form').textContent"), /No payment gateway or payment confirmation required/);
   await window.webContents.executeJavaScript(`
     document.getElementById('trial-account-holder').value = 'Trial Copy Centre';
     document.getElementById('trial-account-number').value = '000001234567';
@@ -90,7 +104,26 @@ app.whenReady().then(async () => {
   await until(window, `document.getElementById('sidebar-shop-name').textContent === ${JSON.stringify(shop.name)}`);
   assert.equal(await window.webContents.executeJavaScript("getComputedStyle(document.getElementById('btn-check-update')).display === 'none'"), storePackage);
   assert.equal(await window.webContents.executeJavaScript("getComputedStyle(document.getElementById('startup-toggle')).display === 'none'"), storePackage);
-  if (output) fs.writeFileSync(output, (await window.webContents.capturePage()).toPNG());
+  if (output) {
+    window.webContents.send('agent:connectivity', { online: true, apiReachable: true });
+    await until(window, "document.getElementById('label-internet').textContent === 'Online'");
+    const debuggerClient = window.webContents.debugger;
+    debuggerClient.attach('1.3');
+    try {
+      // The hosted runner's desktop can be smaller than the Store minimum.
+      await debuggerClient.sendCommand('Emulation.setDeviceMetricsOverride', {
+        width: 1440, height: 900, deviceScaleFactor: 1, mobile: false,
+      });
+      const { data } = await debuggerClient.sendCommand('Page.captureScreenshot', {
+        format: 'png', captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: 1440, height: 900, scale: 1 },
+      });
+      fs.writeFileSync(output, Buffer.from(data, 'base64'));
+    } finally {
+      await debuggerClient.sendCommand('Emulation.clearDeviceMetricsOverride');
+      debuggerClient.detach();
+    }
+  }
   await until(window, "document.querySelector('#queue-list').textContent.includes('Approve print')");
   await window.webContents.executeJavaScript("document.querySelector('#queue-list .btn-primary').click()");
   await until(window, "document.querySelector('#queue-list').textContent.includes('Queue is empty')");

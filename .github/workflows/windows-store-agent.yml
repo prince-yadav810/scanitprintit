@@ -2,7 +2,7 @@ name: Windows Store package
 
 on:
   push:
-    branches: [codex/store-agent-trial-payout-1.1.15]
+    branches: [codex/windows-agent-1.1.16]
   workflow_dispatch:
 
 permissions:
