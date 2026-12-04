@@ -34,6 +34,13 @@ jobs:
         run: npx electron-builder --win nsis --x64 --publish never '-c.directories.output=dist/windows-ci'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Initialize the hosted Windows print spooler
+        run: |
+          $spooler = Get-Service -Name Spooler -ErrorAction Stop
+          if ($spooler.Status -ne 'Running') { Start-Service -Name Spooler -ErrorAction Stop }
+          $spooler.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+          & powershell.exe -NoProfile -NonInteractive -Command '$ErrorActionPreference = "Stop"; $printer = Get-CimInstance Win32_Printer -OperationTimeoutSec 20 | Where-Object Name -eq "Microsoft Print to PDF"; if (!$printer) { throw "Microsoft Print to PDF is missing" }; Get-PrintJob -PrinterName $printer.Name | Out-Null'
+          if ($LASTEXITCODE -ne 0) { throw 'Hosted Windows print spooler did not become ready.' }
       - name: Test packaged Windows app
         run: |
           node tests/windows-executable-smoke.cjs 'dist/windows-ci/win-unpacked/ScanItPrintIt Agent.exe' windows-print-results/executable
